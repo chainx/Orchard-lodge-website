@@ -21,7 +21,7 @@ from django.conf import settings
 
 LOGIN_DETAILS = json.load(open(settings.SECRET_MEDIA_ROOT / 'Santander_login.json'))
 
-COOKIE_DIR = str(settings.MEDIA_ROOT / LOGIN_DETAILS['SANTANDER_COOKIE_DIR'])
+COOKIE_DIR = str(settings.SECRET_MEDIA_ROOT / LOGIN_DETAILS['SANTANDER_COOKIE_DIR'])
 AGENT_STRING = LOGIN_DETAILS["AGENT_STRING"]
 BANK_DETAILS = LOGIN_DETAILS['BANK_DETAILS']
 PID = BANK_DETAILS["PID"]
@@ -220,8 +220,10 @@ def not_interested(driver):
             EC.presence_of_element_located((By.CLASS_NAME, 'action-link-class'))
         )
         not_interested_button.click()
-    except:
-        print('Unrecognised redirect link')
+    except Exception as error:
+        raise RuntimeError(
+            'Unrecognised redirect link. Could not continue past the Santander redirect page.'
+        ) from error
 
 
 # =================================================================================================================================================

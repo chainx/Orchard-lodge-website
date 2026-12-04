@@ -5,6 +5,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from datetime import datetime, date
 from zoneinfo import ZoneInfo
 import shutil
+import base64
 import json
 import string
 import secrets
@@ -26,6 +27,7 @@ from django.utils.dateparse import parse_datetime
 from main.models import global_variables, sefton_action_item, sefton_login_details
 
 SEFTON_TIMEZONE = ZoneInfo('Europe/London')
+SEFTON_PDF_FILENAME = 'Remittance Advice Provider Payments by Period report.pdf'
 
 origin = 'https://providerportal.sefton.gov.uk'
 base_url = origin + '/ProviderPortal_IAS_Live/secure/'
@@ -35,7 +37,9 @@ options.add_argument('--headless')
 options.set_preference("browser.download.folderList", 2)
 options.set_preference("browser.download.manager.showWhenStarting", False)
 options.set_preference("browser.download.dir", str(settings.MEDIA_REMITTANCE))
-options.set_preference("pdfjs.disabled", True)
+# Keep the embedded preview from starting a second, automatic PDF download.
+# download_sefton_pdf saves the exported PDF explicitly.
+options.set_preference("pdfjs.disabled", False)
 
 def get_latest_action_items():
     driver = webdriver.Firefox(options=options, service=Service(GeckoDriverManager().install()))
@@ -53,9 +57,11 @@ def get_latest_action_items():
 
 def get_remittance_advice(period_id=None, download_csv=True, download_pdf=True):	   
     driver = webdriver.Firefox(options=options, service=Service(GeckoDriverManager().install()))
-    driver = login(driver)
-    period_range = download_sefton_statements(driver, period_id, download_csv, download_pdf)
-    driver.quit()
+    try:
+        driver = login(driver)
+        period_range = download_sefton_statements(driver, period_id, download_csv, download_pdf)
+    finally:
+        driver.quit()
 
     filename = file_manipulation(period_range)
     variables = global_variables.load()
@@ -82,7 +88,7 @@ def file_manipulation(period_range):
     filename = f'{file_number}. {period_range}'
     shutil.move(os.path.join(settings.MEDIA_REMITTANCE, 'report_export.csv'), os.path.join(settings.MEDIA_REMITTANCE, year, filename+'.csv'))
     shutil.move(
-        os.path.join(settings.MEDIA_REMITTANCE, 'Remittance Advice Provider Payments by Period report.pdf'), 
+        os.path.join(settings.MEDIA_REMITTANCE, SEFTON_PDF_FILENAME),
         os.path.join(settings.MEDIA_REMITTANCE, year, filename+'.PDF')
     )
     return os.path.join(settings.MEDIA_REMITTANCE, year, filename+'.csv')
@@ -142,18 +148,61 @@ def download_sefton_statements(driver, period_id=None, download_csv=True, downlo
         generate_pdf_button = driver.find_element(By.ID, 'ContentPlaceHolderMain_btnView')
         generate_pdf_button.click()
 
-        wait = WebDriverWait(driver, 10)
-        wait.until(expected_conditions.presence_of_element_located((By.TAG_NAME, 'iframe')))
-        pdf_url = driver.find_element(By.TAG_NAME, 'iframe').get_attribute("src")
-        
-        try: # Hacky way of dealing with the fact that driver.get(pdf_url) stalls when "pdfjs.disabled" is set to True
-            wait = WebDriverWait(driver, 0.1)
-            wait.until(expected_conditions.presence_of_element_located((By.XPATH, '//*[@id="download"]')))
-            driver.get(pdf_url)
-        except:
-            pass
+        download_sefton_pdf(driver)
     
     return period_range
+
+
+def download_sefton_pdf(driver):
+    # The exported URL can return 404 on a second request, even while Firefox
+    # displays the PDF. Read the document already loaded by its PDF.js viewer.
+    wait = WebDriverWait(driver, 30)
+    try:
+        wait.until(expected_conditions.frame_to_be_available_and_switch_to_it((
+            By.CSS_SELECTOR,
+            '#ContentPlaceHolderMain_panelWebReportViewer iframe[title="Report viewer"]',
+        )), 'Sefton did not create a report viewer within 30 seconds.')
+        wait.until(lambda browser: browser.execute_script("""
+            const app = window.PDFViewerApplication ||
+                window.wrappedJSObject?.PDFViewerApplication;
+            return Boolean(app?.pdfDocument);
+        """), 'The Sefton PDF did not load in the Firefox viewer within 30 seconds.')
+
+        driver.set_script_timeout(60)
+        result = driver.execute_async_script("""
+            const done = arguments[arguments.length - 1];
+            (async function () {
+                try {
+                    const app = window.PDFViewerApplication ||
+                        window.wrappedJSObject?.PDFViewerApplication;
+                    const document = app.pdfDocument;
+                    await document.getDownloadInfo();
+                    const bytes = await document.getData();
+                    const data = await new Promise((resolve, reject) => {
+                        const reader = new FileReader();
+                        reader.onload = () => resolve(reader.result.split(',')[1]);
+                        reader.onerror = () => reject(new Error('Could not read loaded PDF'));
+                        reader.readAsDataURL(new Blob([bytes], {type: 'application/pdf'}));
+                    });
+                    done({data: data});
+                } catch (error) {
+                    done({error: error.message});
+                }
+            })();
+        """)
+    finally:
+        driver.switch_to.default_content()
+    if result.get('error'):
+        raise ValueError(f"Sefton PDF download failed: {result['error']}. Try viewing the report on the Sefton portal.")
+
+    pdf_data = base64.b64decode(result['data'], validate=True)
+    if not pdf_data.startswith(b'%PDF-'):
+        raise ValueError('Sefton viewer returned non-PDF data. Try viewing the report on the Sefton portal.')
+
+    filename = os.path.join(settings.MEDIA_REMITTANCE, SEFTON_PDF_FILENAME)
+    with open(filename, 'wb') as pdf_file:
+        pdf_file.write(pdf_data)
+    return filename
 
 def check_for_new_sefton_action_items(driver, cutoff_time=None):
     cutoff_time = global_variables.load().last_action_item_downloaded_at

@@ -1,6 +1,6 @@
 import os
 import pandas as pd
-from datetime import datetime
+from datetime import date, datetime
 import mimetypes
 import tempfile
 from zipfile import ZipFile
@@ -67,8 +67,16 @@ def payments(request):
                 except Exception as error:
                     messages.error(request, f'Payment update failed: {error}')
                     return redirect('/payments/')
-                request.session['new_payments'] = payments_to_session_records(new_payments)
-                return redirect('/payments/new/')
+                print('Payment update: preparing browser results.', flush=True)
+                records = payments_to_session_records(new_payments)
+                request.session['new_payments'] = records
+                response = redirect('/payments/new/')
+                print(
+                    f'Payment update: redirect response prepared for {len(records)} new payments; '
+                    'session persistence and response delivery follow.',
+                    flush=True,
+                )
+                return response
 
             filter_input = request.POST['filter_input'].strip()
             resident_id = request.POST['resident_id']
@@ -169,7 +177,14 @@ def compile_resident_table(residents, include_date_left=False):
     
     resident_table = pd.DataFrame(columns=columns)
 
-    resident_list = sorted(list(residents), key = lambda x: x.total_owed(), reverse=True)
+    resident_list = sorted(
+        residents,
+        key=lambda res: (
+            res.total_owed(),
+            (res.leave_date or date.min) if include_date_left else date.min,
+        ),
+        reverse=True,
+    )
     for index, res in enumerate(resident_list):
         row = [
             index+1, res, res.len_invoices(), res.total_invoiced(), res.len_payments(), 

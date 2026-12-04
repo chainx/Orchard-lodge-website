@@ -74,6 +74,15 @@ python3 manage.py runserver --settings=OrchardLodge.settings.development
 
 Open <http://127.0.0.1:8000/>.
 
+To access the development server from another device on the local network:
+
+```bash
+python3 manage.py runserver 0.0.0.0:8000 --settings=OrchardLodge.settings.development
+```
+
+Open <http://192.168.110.51:8000/>. If the server's LAN address changes, update
+`ALLOWED_HOSTS` in `OrchardLodge/settings/development.py` to match.
+
 ### Development login
 
 These credentials are deliberately public and work only with the synthetic database created above:

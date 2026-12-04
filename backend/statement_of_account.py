@@ -29,6 +29,8 @@ def main():
     produce_statements_of_account()
     # produce_statements_of_account(recently_left=True)
 
+    # write_statement_of_account(settings.MEDIA_INVOICES, None, resident.objects.get(first='', last=''), convert_to_pdf=False)
+
 #==================================================================================================================================================================
 
 def produce_statements_of_account(recently_left=False, include_cover_letter=True, convert_to_pdf=None):    
@@ -107,7 +109,9 @@ def write_cover_letter(folder, count, res, convert_to_pdf=True):
                 if text_field in run.text:
                     run.text = run.text.replace(text_field, text_input)
 
-    filename = os.path.join(folder, f'{count}. {res.name} - Statement of Account Cover Letter')
+    filename = os.path.join(folder, f'{res.name} - Statement of Account Cover Letter')
+    if count:
+        filename = os.path.join(folder, f'{count}. {res.name} - Statement of Account Cover Letter')
     document.save(f'{filename}.docx')
     if convert_to_pdf:
         docx_to_pdf(filename)

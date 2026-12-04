@@ -9,12 +9,79 @@ import pandas as pd
 from django.test import SimpleTestCase, TestCase
 
 from backend.invoices import (
+    compile_summary_table,
     get_invoice_data_from_sefton_csv,
     get_or_add_resident,
     get_residents_with_similar_name,
     read_and_format_sefton_csv,
 )
 from main.models import invoice, resident, sefton_payment
+
+
+class CompileSummaryTableTests(TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.folder = str(Path(self.directory.name) / 'summary')
+
+    def read_summary(self):
+        return pd.read_excel(self.folder + '.xlsx', index_col=0)
+
+    def test_outer_join_uses_resident_identity_and_preserves_amounts(self):
+        first = resident.objects.create(title='Mr', first='Alex', last='Example')
+        same_name = resident.objects.create(title='Mr', first='Alex', last='Example')
+        invoice_only = resident.objects.create(title='Ms', first='Clara', last='Example')
+        payment_only = resident.objects.create(title='Mr', first='Dan', last='Example')
+        invoices = [
+            {'Resident': same_name, 'total': 23000},
+            {'Resident': invoice_only, 'total': 4500},
+            {'Resident': first, 'total': 12500},
+        ]
+        payments = [
+            {'Resident': payment_only, 'total': 3300},
+            {'Resident': resident.objects.get(pk=first.pk), 'total': 87600},
+            {'Resident': same_name, 'total': 76500},
+        ]
+
+        compile_summary_table(invoices, payments, self.folder)
+
+        expected = pd.DataFrame({
+            'Resident': [first.name, same_name.name, invoice_only.name, payment_only.name],
+            'Invoice total': [125, 230, 45, float('nan')],
+            'Sefton contribution': [876, 765, float('nan'), 33],
+        }, index=[1, 2, 3, 4])
+        pd.testing.assert_frame_equal(self.read_summary(), expected, check_dtype=False)
+
+    def test_summary_handles_empty_inputs(self):
+        res = resident.objects.create(title='Mrs', first='Alice', last='Example')
+        for invoices, payments, expected in (
+            ([], [], pd.DataFrame(
+                columns=['Resident', 'Invoice total', 'Sefton contribution'],
+                index=pd.Index([], dtype=object),
+            )),
+            ([{'Resident': res, 'total': 12345}], [], pd.DataFrame({
+                'Resident': [res.name], 'Invoice total': [123.45], 'Sefton contribution': [float('nan')],
+            }, index=[1])),
+            ([], [{'Resident': res, 'total': 67890}], pd.DataFrame({
+                'Resident': [res.name], 'Invoice total': [float('nan')], 'Sefton contribution': [678.90],
+            }, index=[1])),
+        ):
+            with self.subTest(invoices=len(invoices), payments=len(payments)):
+                compile_summary_table(invoices, payments, self.folder)
+                pd.testing.assert_frame_equal(self.read_summary(), expected, check_dtype=False)
+
+    def test_unsaved_residents_are_rejected_instead_of_joining_missing_ids(self):
+        first = resident(title='Mrs', first='Alice', last='Example')
+        second = resident(title='Mr', first='Bob', last='Example')
+
+        with self.assertRaisesRegex(ValueError, 'Residents must be saved'):
+            compile_summary_table(
+                [{'Resident': first, 'total': 10000}],
+                [{'Resident': second, 'total': 20000}],
+                self.folder,
+            )
+
+        self.assertFalse(Path(self.folder + '.xlsx').exists())
 
 
 class ReadAndFormatSeftonCSVTests(SimpleTestCase):

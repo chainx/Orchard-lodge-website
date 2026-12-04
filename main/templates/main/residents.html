@@ -248,7 +248,7 @@ Residents page
             <th class="resident-extra-col">Payments Received</th>
             <th class="resident-extra-col">Total Payed</th>
             <th class="resident-extra-col">Total Payed By Sefton</th>
-            <th class="resident-extra-col">Date Left</th>
+            <th>Date Left</th>
             <th>Total Owed</th>
         </tr>
     </thead>
@@ -263,7 +263,7 @@ Residents page
                 <td class="resident-extra-col">{% if row.res == 'Total' %}<b>{{row.payment_no}}</b>{% else %}{{row.payment_no}}{% endif %}</td>
                 <td class="resident-extra-col">{% if row.res == 'Total' %}<b>{{row.payment_total}}</b>{% else %}{{row.payment_total}}{% endif %}</td>
                 <td class="resident-extra-col">{% if row.res == 'Total' %}<b>{{row.sefton_payment_total}}</b>{% else %}{{row.sefton_payment_total}}{% endif %}</td>
-                <td class="resident-extra-col">{% if row.res != 'Total' %}{{row.leave_date}}{% endif %}</td>
+                <td>{% if row.res != 'Total' %}{{row.leave_date}}{% endif %}</td>
                 <td>{% if row.res == 'Total' %}<b>{{row.owed}}</b>{% else %}{{row.owed}}{% endif %}</td>
             </tr>
         {% endfor %}
