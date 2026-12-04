@@ -1,12 +1,16 @@
 import csv
+from contextlib import redirect_stdout
+from datetime import date
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import pandas as pd
 from django.test import SimpleTestCase, TestCase
+from docx import Document
 
 from backend.invoices import (
     compile_summary_table,
@@ -14,8 +18,64 @@ from backend.invoices import (
     get_or_add_resident,
     get_residents_with_similar_name,
     read_and_format_sefton_csv,
+    write_invoices_and_update_db,
 )
 from main.models import invoice, resident, sefton_payment
+
+
+class WriteInvoicesTests(TestCase):
+    def test_invoices_over_the_template_limit_are_saved_as_obsolete(self):
+        res = resident.objects.create(title='Mrs', first='Alice', last='Example')
+        cases = ((19, False), (20, True), (35, True))
+        invoice_data = [
+            {
+                'Resident': res,
+                'invoice_number': f'{count:05d}',
+                'batch_number': 1,
+                'date': date.today().strftime('%d %B %Y'),
+                'sub_items': pd.DataFrame({
+                    'Amount': range(1, count + 1),
+                    'PaymentItemDates': [f'Period {index}' for index in range(count)],
+                    'AdjustmentLabel': '',
+                }),
+                'total': sum(range(1, count + 1)) * 100,
+            }
+            for count, _ in cases
+        ]
+        templates = Path(__file__).resolve().parents[1] / 'Dev data' / 'Invoices' / 'Templates'
+        with TemporaryDirectory() as directory, self.settings(MEDIA_INVOICES_TEMPLATES=templates):
+            folder = Path(directory) / 'batch'
+            with redirect_stdout(StringIO()) as output:
+                write_invoices_and_update_db(invoice_data, [], 1, folder)
+
+            expected_files = []
+            for count, obsolete in cases:
+                with self.subTest(subitems=count):
+                    number = f'{count:05d}'
+                    suffix = ' [obsolete]' if obsolete else ''
+                    filename = f'{number} - {res.name}{suffix}.docx'
+                    expected_files.append(filename)
+                    record = invoice.objects.get(invoice_number=number)
+                    self.assertEqual(record.obsolete, obsolete)
+                    self.assertEqual(record.filename.name, str(folder / filename))
+                    document = Document(folder / filename)
+                    descriptions, amounts = document.tables[1].rows[0].cells
+                    self.assertEqual(
+                        [p.text for p in descriptions.paragraphs if p.text.startswith('From ')],
+                        [f'From Period {index}' for index in range(count)],
+                    )
+                    self.assertEqual(
+                        [p.text for p in amounts.paragraphs if p.text.startswith('£')],
+                        [f'£{amount:.2f}' for amount in range(1, count + 1)],
+                    )
+                    if obsolete:
+                        self.assertIn(f'has {count} subitems (limit 19)', output.getvalue())
+                        self.assertIn(filename, output.getvalue())
+                    else:
+                        self.assertNotIn(filename, output.getvalue())
+
+            with ZipFile(folder.with_suffix('.zip')) as archive:
+                self.assertCountEqual(archive.namelist(), expected_files)
 
 
 class CompileSummaryTableTests(TestCase):

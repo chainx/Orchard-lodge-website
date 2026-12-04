@@ -27,15 +27,15 @@ def main():
     # debt = pd.DataFrame({'Amount': 100, 'PaymentItemDates' : '01/01/2025 - 28/01/2025', 'AdjustmentLabel' : ''}, index=[0])
     # write_inovice(settings.MEDIA_INVOICES, datetime.now().strftime("%d %B %Y"), resident.objects.get(id=100), debt, 10000, '015670', batch_number=10)
     # rewrite_invoice('inv_no', 'title first last', folder, invoices)
-    # compile_summary_table(invoices, sefton_payments, folder)
 
-    get_remittance_advice()
+    # get_remittance_advice()
 
     latest_remittance = latest_filename(settings.MEDIA_REMITTANCE)
     invoices, sefton_payments, batch_number, folder = get_invoice_data_from_sefton_csv(latest_remittance)
 
     write_invoices_and_update_db(invoices, sefton_payments, batch_number, folder, update_db=True)
     draft_emails()
+    # compile_summary_table(invoices, sefton_payments, folder)
 
 #=====================================================   READ AND WRITE DOCX FILES   ====================================================================================
 
@@ -50,36 +50,41 @@ def write_inovice(folder, date, Resident, sub_items, total, invoice_number, batc
     
     desc_col, amount_col = document.tables[1].cell(0,0), document.tables[1].cell(0,1)
     desc_idx_offset, amount_idx_offset = 7, 8
-    desc_idx_offset_min, amount_idx_offset_min = 3, 4
-    max_rows = 20
+    item_count = len(sub_items)
+    item_limit = len(desc_col.paragraphs) - desc_idx_offset
+    obsolete = item_count > item_limit
 
-    if len(sub_items) + desc_idx_offset > len(desc_col.paragraphs):
-        print(f'Invoice for {Resident.name} has too many subitems, may have to be edited manually')
-        offset = len(sub_items) - max_rows
-        if offset >= 0:
-            desc_idx_offset, amount_idx_offset = desc_idx_offset_min+offset, amount_idx_offset_min+offset
-        else:
-            print(f'{-offset} additional rows have been added')
-            desc_idx_offset, amount_idx_offset = desc_idx_offset_min, amount_idx_offset_min
-            for n in range(-offset):
-                desc_col.add_paragraph()
-                amount_col.add_paragraph()
+    if obsolete:
+        desc_idx_offset, amount_idx_offset = 3, 4
+        for column, start in ((desc_col, desc_idx_offset), (amount_col, amount_idx_offset)):
+            last_paragraph = column.paragraphs[-1]
+            extra_rows = start + item_count + 1 - len(column.paragraphs)
+            for _ in range(extra_rows):
+                last_paragraph.insert_paragraph_before()
 
-    count=0
-    for debt in sub_items.itertuples():
-        paragraph = desc_col.paragraphs[desc_idx_offset+count]
+    descriptions, amounts = desc_col.paragraphs, amount_col.paragraphs
+
+    for count, debt in enumerate(sub_items.itertuples()):
+        paragraph = descriptions[desc_idx_offset+count]
         reason=' ('+debt[3]+')' if debt[3]!='' and debt[3]!='MA' else ''
         paragraph.text = f'From {debt[2]}{reason}'
         
-        paragraph =  amount_col.paragraphs[amount_idx_offset+count]
+        paragraph = amounts[amount_idx_offset+count]
         paragraph.text = u'\u00A3' + f'{debt[1]:.2f}'
-
-        count+=1
 
     for paragraph in document.tables[1].cell(1,1).paragraphs:
         if paragraph.text.count('TOTAL')==1: paragraph.text=paragraph.text.replace('TOTAL', f'{total/100:.2f}')
 
-    document.save(os.path.join(folder, f'{invoice_number} - {Resident.name}.docx'))
+    suffix = ' [obsolete]' if obsolete else ''
+    filename = f'{invoice_number} - {Resident.name}{suffix}.docx'
+    path = os.path.join(folder, filename)
+    document.save(path)
+    if obsolete:
+        print(
+            f'Invoice {invoice_number} for {Resident.name} has {item_count} subitems '
+            f'(limit {item_limit}). Marked obsolete and saved as {filename} for manual review.'
+        )
+    return path, obsolete
 
 def rewrite_invoice(invoice_number, resident_name, folder, invoices):
     invoice = [invoice for invoice in invoices if invoice['Resident'].name == resident_name][0]
@@ -159,13 +164,12 @@ def compile_invoices_for_private_residents(payment_period, batch_number, date, i
 
 #=============================================   UPDATE DB   ====================================================================================================
 
-# Extract arguments for updating database from arguments for writing invoice, creates resident instance for new residents
-def extract_invoice_args_for_db(invoice_data, folder):
-    invoice_data['filename'] = os.path.join(folder, f"{invoice_data['invoice_number']} - {invoice_data['Resident']}.docx")
-    invoice_data['date'] = datetime.strptime(invoice_data['date'], '%d %B %Y')
-    invoice_data['year'] = invoice_data['date'].year
-    invoice_data.pop('sub_items')
-    return invoice_data
+def extract_invoice_args_for_db(invoice_data, filename, obsolete):
+    db_data = invoice_data.copy()
+    db_data.pop('sub_items')
+    date = datetime.strptime(db_data['date'], '%d %B %Y').date()
+    db_data.update(filename=filename, obsolete=obsolete, date=date, year=date.year)
+    return db_data
 
 def extract_payment_args_for_db(payment):
     payment['date'] = datetime.strptime(payment['date'].split(' to ')[1], '%d/%m/%Y').date()
@@ -181,9 +185,9 @@ def write_invoices_and_update_db(invoices, sefton_payments, batch_number, folder
     pathlib.Path(folder).mkdir(parents=True, exist_ok=True)
 
     for invoice_data in invoices:
-        write_inovice(folder, **invoice_data) # Write invoice file locally
+        filename, obsolete = write_inovice(folder, **invoice_data)
         if update_db:
-            invoice(**extract_invoice_args_for_db(invoice_data, folder)).save() # Save invoices to the database
+            invoice(**extract_invoice_args_for_db(invoice_data, filename, obsolete)).save()
     if update_db:
         for payment in sefton_payments:
             sefton_payment(**extract_payment_args_for_db(payment)).save()
@@ -193,7 +197,16 @@ def write_invoices_and_update_db(invoices, sefton_payments, batch_number, folder
 def compile_summary_table(invoices, sefton_payments, folder, print_table=False):
     invoices_df = pd.DataFrame(invoices, columns=['Resident', 'total'])
     payments_df = pd.DataFrame(sefton_payments, columns=['Resident', 'total'])
-    df = pd.merge(invoices_df, payments_df, on='Resident', how='outer')
+    residents = invoices_df['Resident'].tolist() + payments_df['Resident'].tolist()
+    resident_names = {res.pk: res.name for res in residents}
+    if None in resident_names:
+        raise ValueError('Residents must be saved before compiling the invoice summary.')
+    # Outer merges sort their keys. Use comparable IDs rather than model
+    # objects, and keep residents with identical names separate.
+    for frame in (invoices_df, payments_df):
+        frame['Resident_id'] = frame.pop('Resident').map(lambda res: res.pk)
+    df = pd.merge(invoices_df, payments_df, on='Resident_id', how='outer')
+    df.insert(0, 'Resident', df.pop('Resident_id').map(resident_names))
     df = df.rename(columns={'total_x': 'Invoice total', 'total_y': 'Sefton contribution'})
     df[['Invoice total', 'Sefton contribution']] /= 100
     df.index = df.reset_index(drop=True).index + 1
